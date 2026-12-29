@@ -21,7 +21,7 @@ bindings to databases. In my case, I wanted to be able to use an SQL database.
 Configuration format
 ====================
 
-Configuration files are INI files containing two types of section.
+Configuration files are INI files containing three types of section.
 
 First is the ``[database]`` section, which gives database connection details.
 The *driver* field specifies the driver to use; if omitted, its value defaults
@@ -34,18 +34,22 @@ function.
     driver = sqlite3
     database = /path/to/sqlite.db
 
+The ``[misc]`` section is required, even if left empty. Set
+``recipient_delimiter`` here to strip a suffix from the local part of an
+address when using the *local* or *split* transform.
+
 Other sections start with ``table:``, and denote virtual tables to be queried.
 There are two fields: *transform* (optional) and *query* (required).
 
 The *transform* field gives the name of a transformation to apply to the query
-parameter before its use in the query the query. The default is to accept the
+parameter before its use in the query. The default is to accept the
 parameter as-is (*all*). Other values can be a reference to a Python function
 in the form 'module:function', *local* for just the local part, *domain* for
 the domain part of the address, and *split* breaks an email address in two.
-It must return a list or tuple giving the postitional arguments to use in the
+It must return a list or tuple giving the positional arguments to use in the
 query.
 
-The *query* field give an SQL query to be used to generate the synthetic table.
+The *query* field gives an SQL query to be used to generate the synthetic table.
 Use placeholders as specified by the database driver's documentation.
 
 Usage
@@ -57,6 +61,54 @@ Run with::
 
 If you don't provide the *--config* flag, it defaults to
 ``/etc/socketmap-sql.ini``.
+
+Try a lookup with SQLite
+========================
+
+With ``socketmap-sql`` installed, run these commands in an empty directory.
+Python 3.12 or later includes the SQLite command line used here. You don't
+need a running mail server.
+
+.. code-block:: sh
+
+    python3 -m sqlite3 aliases.db "CREATE TABLE aliases (local_part TEXT, domain TEXT, target TEXT, PRIMARY KEY (local_part, domain))"
+    python3 -m sqlite3 aliases.db "INSERT INTO aliases VALUES ('sales', 'example.org', 'team@example.net')"
+
+Save the following as ``example.ini`` in the same directory. The relative
+database path is resolved from the directory where you start the program.
+
+.. code-block:: ini
+
+    [database]
+    database = aliases.db
+
+    [misc]
+    recipient_delimiter = +
+
+    [table:aliases]
+    transform = split
+    query = SELECT target FROM aliases WHERE local_part = ? AND domain = ?
+
+Start the debug client with a longer idle timeout to allow time to type::
+
+    $ socketmap-sql --config example.ini --client --timeout 120
+    Type '.exit' to exit.
+    socketmap> aliases Sales+web@Example.org
+    OK team@example.net
+    socketmap> aliases nobody@example.org
+    NOTFOUND
+    socketmap> .exit
+
+Enter the table name (without ``table:``), a space and the lookup key.
+For the first request, *split* binds ``sales`` and ``example.org`` to the two
+placeholders in that order. A match returns the first column of the first
+row. The second query finds no row.
+
+Without ``--client``, the program expects netstrings. For example, this sends
+the same first request, with the length of its 29-byte payload and no newline::
+
+    $ printf '29:aliases Sales+web@Example.org,' | socketmap-sql --config example.ini
+    19:OK team@example.net,
 
 Postfix
 =======
